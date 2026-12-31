@@ -1,11 +1,12 @@
 // ==UserScript==
 // @name         B站游戏跟跑书签助手
 // @namespace    local.bilimarks
-// @version      3.0.1
+// @version      3.0.3
 // @description  多游戏跟跑管理、自动识别游戏、首页续跑、独立分P书签
 // @match        https://www.bilibili.com/*
 // @grant        GM_getValue
 // @grant        GM_setValue
+// @grant        GM_registerMenuCommand
 // @grant        GM_listValues
 // @grant        GM_xmlhttpRequest
 // @connect      api.bilibili.com
@@ -531,6 +532,18 @@
             background:#0085bd;
         }
 
+        #hideHome {
+            position:absolute;
+            bottom:84px;
+            right:42px;
+            padding:4px 8px;
+            background:#182437cc;
+            color:white;
+        }
+        #hideHome:hover,#hideVideo:hover { background:#007ec2; }
+        #hideVideo { background:#182437cc; color:white; }
+        :host([data-muted]) #rail { display:none!important; }
+
         #home {
             position:absolute;
             right:80px;
@@ -787,6 +800,7 @@
         ▶ 继续跟跑
     </button>
 
+    <button hidden id="hideHome" title="隐藏首页入口（Alt+H 恢复）" aria-label="隐藏首页入口">✕</button>
     <section id="hub" hidden>
 
         <div class="flex">
@@ -825,6 +839,7 @@
             书签
         </button>
 
+        <button id="hideVideo" title="隐藏播放页工具（Alt+H 恢复）">隐藏</button>
     </div>
 
     <section id="book" hidden></section>
@@ -835,6 +850,106 @@
     `;
 
     const $ = id => ui.getElementById(id);
+
+    // Keep the tab outside transformed or clipped video containers.
+    const edge = document.createElement('div');
+    edge.id = 'bm-follow-edge';
+    const root = edge.attachShadow({mode:'open'});
+    root.innerHTML = `
+        <style>
+        :host {
+            all:initial; position:fixed; right:0; z-index:2147483640;
+            display:block; width:30px; height:min(84px,100vh);
+        }
+        :host([hidden]) {display:none!important}
+        button {
+            display:flex; align-items:center; justify-content:center;
+            flex-direction:column; gap:3px; width:100%; height:100%;
+            background:#087ca9; color:white; border:0; padding:0;
+            border-radius:14px 0 0 14px; opacity:.8;
+            box-shadow:0 2px 10px #00243d44; cursor:pointer;
+            font:bold 14px/1.25 "Microsoft YaHei",sans-serif;
+            touch-action:none; user-select:none;
+        }
+        button:hover,button:focus-visible {opacity:1;background:#009fda}
+        button:active {cursor:grabbing}
+        span {writing-mode:vertical-rl;letter-spacing:3px}
+        i {width:13px;height:3px;border-block:2px solid #b9eeff;cursor:grab}
+        </style>
+        <button title="点击恢复跟跑助手，按住上下拖动" aria-label="恢复跟跑助手">
+            <i></i><span>跟跑</span>
+        </button>`;
+    const tab = root.querySelector('button');
+    let drag = null, moved = false;
+    const edgeKey = () => location.pathname === '/' ? 'bmEdgeHome' : 'bmEdgeVideo';
+    const clamp = n => Math.max(0, Math.min(1, n));
+    function placeTab(ratio) {
+        const v = Number.isFinite(ratio) ? clamp(ratio) : 0.6;
+        edge.style.top = (100 * v) + '%';
+        edge.style.transform = 'translateY(-' + (100 * v) + '%)';
+    }
+    function mountTab() {
+        const parent = document.fullscreenElement || document.body;
+        if (edge.parentNode !== parent) parent.appendChild(edge);
+    }
+    document.addEventListener('fullscreenchange', mountTab);
+    tab.onpointerdown = e => {
+        if (!e.isPrimary || e.button !== 0) return;
+        moved = false;
+        drag = {id:e.pointerId, y:e.clientY, top:edge.getBoundingClientRect().top, key:edgeKey()};
+        tab.setPointerCapture(e.pointerId);
+    };
+    tab.onpointermove = e => {
+        if (!drag || drag.id !== e.pointerId) return;
+        const dy = e.clientY - drag.y;
+        if (!moved && Math.abs(dy) < 5) return;
+        moved = true;
+        drag.ratio = clamp((drag.top + dy) / Math.max(1, innerHeight - edge.offsetHeight));
+        placeTab(drag.ratio);
+    };
+    tab.onpointerup = e => {
+        if (drag?.id !== e.pointerId) return;
+        if (moved) GM_setValue(drag.key, drag.ratio);
+        drag = null;
+    };
+    tab.onlostpointercapture = () => {
+        if (drag) placeTab(GM_getValue(edgeKey(), 0.6));
+        drag = null;
+    };
+    tab.onclick = e => {
+        e.stopPropagation();
+        if (!moved || !e.detail) toggleVisibility();
+        moved = false;
+    };
+
+    function applyVisibility() {
+        const home = location.pathname === '/';
+        const muted = GM_getValue(home ? 'bmHideHome' : 'bmHideVideo', false);
+        edge.hidden = !muted || (!home && !getKey());
+        mountTab();
+        if (!edge.hidden && !drag) placeTab(GM_getValue(edgeKey(), 0.6));
+        host.toggleAttribute('data-muted', muted);
+        $('home').hidden = $('hideHome').hidden = !home || muted;
+        $('controls').hidden = !video || muted;
+        if (muted) {
+            $('hub').hidden = $('book').hidden = true;
+        }
+    }
+
+    function toggleVisibility() {
+        const home = location.pathname === '/';
+        if (!home && !getKey()) return;
+        const key = home ? 'bmHideHome' : 'bmHideVideo';
+        const hide = !GM_getValue(key, false);
+        GM_setValue(key, hide);
+        applyVisibility();
+        notify(hide ? '已收至右侧，点击恢复，按住可上下拖动' : '跟跑助手已显示');
+    }
+
+    $('hideHome').onclick = $('hideVideo').onclick = toggleVisibility;
+    if (typeof GM_registerMenuCommand === 'function') {
+        GM_registerMenuCommand('显示 / 隐藏当前页跟跑助手 (Alt+H)', toggleVisibility);
+    }
 
     function notify(text) {
 
@@ -1693,6 +1808,16 @@
 
     window.addEventListener('keydown', e => {
 
+        const target = e.composedPath()[0];
+        if (e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey &&
+            e.code === 'KeyH' && !e.repeat &&
+            (location.pathname === '/' || getKey()) &&
+            !target.isContentEditable && !target.closest?.('input,textarea,select')) {
+            e.preventDefault();
+            e.stopPropagation();
+            toggleVisibility();
+            return;
+        }
         if (
             !currentKey ||
             e.repeat ||
@@ -1778,8 +1903,7 @@
                 ? 'absolute'
                 : 'fixed';
 
-            $('home').hidden = route !== 'home';
-            $('controls').hidden = !v;
+            applyVisibility();
 
             $('hub').hidden = true;
             $('book').hidden = true;
@@ -1870,6 +1994,7 @@
 
     window.addEventListener('focus', () => {
         init();
+        applyVisibility();
         refresh();
     });
 
